@@ -354,10 +354,11 @@ function weather_advice(array $weather, array $forecast): string {
 function quota_accounts(array $state): array {
     $quota = is_array($state['quota'] ?? null) ? $state['quota'] : [];
     $sources = is_array($quota['sources'] ?? null) ? $quota['sources'] : [];
-    $ordered = array_values(array_unique(array_merge(['claude', 'deepseek', 'cursor', 'codex', 'grok2api'], array_keys($sources))));
+    $ordered = array_values(array_unique(array_merge(['claude', 'deepseek', 'codex', 'antigravity', 'grok2api'], array_keys($sources))));
     $accounts = [];
     $codexCount = 0;
     foreach ($ordered as $source) {
+        if ($source === 'cursor') continue;
         $items = $sources[$source]['accounts'] ?? [];
         if (!is_array($items)) continue;
         foreach ($items as $item) {
@@ -368,7 +369,7 @@ function quota_accounts(array $state): array {
             }
         }
     }
-    return array_slice($accounts, 0, 6);
+    return array_slice($accounts, 0, 7);
 }
 
 function quota_source_account(array $state, string $source): ?array {
@@ -392,13 +393,36 @@ function grok_quota_account(array $state): array {
     ];
 }
 
-function codex_cursor_quota_rows(array $state): array {
+function codex_antigravity_quota_rows(array $state): array {
     $rows = [];
     foreach (quota_accounts($state) as $account) {
         if (($account['source'] ?? '') === 'codex') $rows[] = $account;
     }
-    $rows[] = quota_source_account($state, 'cursor') ?? ['source' => 'cursor', 'name' => 'Cursor', 'summary' => '暂未接入'];
+    $rows[] = ['source' => 'antigravity', 'accounts' => array_values(array_filter(quota_accounts($state), static function ($account) {
+        return $account['source'] === 'antigravity';
+    }))];
     return $rows;
+}
+
+function quota_remaining_metric(?array $metric): ?array {
+    if (!is_numeric($metric['used'] ?? null)) return null;
+    $metric['used'] = 100 - (int)$metric['used'];
+    return $metric;
+}
+
+function draw_antigravity_quota($image, array $accounts, int $x, int $right, int $center, int $font, int $gap, $black, $grey): void {
+    foreach (['AG Gemini', 'AG 3P'] as $index => $name) {
+        $account = [];
+        foreach ($accounts as $candidate) {
+            if (($candidate['name'] ?? '') === $name) $account = $candidate;
+        }
+        $five = quota_remaining_metric(account_metric($account, 'five_hour'))['used'] ?? null;
+        $seven = quota_remaining_metric(account_metric($account, 'seven_day'))['used'] ?? null;
+        $y = $center + ($index === 0 ? 0 : $gap);
+        draw_text($image, $font, $x, $y, $name, $black);
+        draw_text($image, $font, (int)round(($x + $right) / 2), $y, '5H ' . ($five === null ? '--' : $five . '%'), $grey);
+        draw_text($image, $font, $right, $y, '7D ' . ($seven === null ? '--' : $seven . '%'), $grey, 'right');
+    }
 }
 
 function quota_count_label(?array $metric): string {
@@ -539,13 +563,13 @@ function draw_weather_icon($image, int $x, int $y, int $size, $code, int $black,
 }
 
 function draw_service_icon($image, string $source, int $x, int $y, int $black, int $white, int $sizeOffset = 0): void {
-    $files = ['claude' => 'claudecode.png', 'deepseek' => 'deepseek.png', 'codex' => 'openai.png', 'grok2api' => 'grok.png', 'cursor' => 'cursor.png'];
+    $files = ['claude' => 'claudecode.png', 'deepseek' => 'deepseek.png', 'codex' => 'openai.png', 'grok2api' => 'grok.png'];
     $path = ICON_DIR . '/' . ($files[$source] ?? $files['codex']);
     $icon = is_readable($path) ? @imagecreatefrompng($path) : false;
     if ($icon !== false) {
-        $sizes = ['claude' => 68, 'deepseek' => 60, 'codex' => 80, 'grok2api' => 76, 'cursor' => 68];
+        $sizes = ['claude' => 68, 'deepseek' => 60, 'codex' => 80, 'grok2api' => 76];
         $size = max(1, ($sizes[$source] ?? 60) + $sizeOffset);
-        $iconWidth = $source === 'cursor' ? (int)round($size * imagesx($icon) / imagesy($icon)) : $size;
+        $iconWidth = $size;
         imagecopyresampled($image, $icon, $x - (int)($iconWidth / 2), $y - (int)($size / 2), 0, 0, $iconWidth, $size, imagesx($icon), imagesy($icon));
         imagedestroy($icon);
         return;
@@ -1016,7 +1040,7 @@ function render_iphone_viewer(array $device, string $id, string $token, array $c
     $claudeHtml = '';
     $deepseekHtml = '';
     $codexHtml = '';
-    $cursorHtml = '';
+    $antigravityHtml = '';
     foreach (quota_accounts($state) as $account) {
         $source = (string)($account['source'] ?? '');
         if ($source === 'claude') {
@@ -1036,10 +1060,11 @@ function render_iphone_viewer(array $device, string $id, string $token, array $c
                 . '</article>';
             continue;
         }
-        if ($source === 'cursor') {
-            $cursorHtml .= '<article class="ai-account cursor">'
-                . '<div class="account-heading"><picture><source media="(prefers-color-scheme:dark)" srcset="/assets/cursor-dark.png"><img src="/assets/cursor.png" alt=""></picture><div><b>Cursor</b><span>订阅额度</span></div></div>'
-                . iphone_metric_html('7D', account_metric($account, 'included_usage'), 605100)
+        if ($source === 'antigravity') {
+            $antigravityHtml .= '<article class="ai-account"><div class="account-heading"><div><b>'
+                . html_escape((string)$account['name']) . '</b><span>Antigravity · 剩余额度</span></div></div>'
+                . iphone_metric_html('5H', quota_remaining_metric(account_metric($account, 'five_hour')), 18300)
+                . iphone_metric_html('7D', quota_remaining_metric(account_metric($account, 'seven_day')), 605100)
                 . '</article>';
             continue;
         }
@@ -1060,7 +1085,6 @@ function render_iphone_viewer(array $device, string $id, string $token, array $c
         . '<div class="pool-row"><span>Build</span><strong>' . html_escape(quota_count_label($grokBuild)) . '</strong></div>'
         . '<div class="pool-row"><span>Web</span><strong>' . html_escape(quota_count_label($grokWeb)) . '</strong></div>'
         . '</article>';
-    if ($cursorHtml === '') $cursorHtml = '<article class="ai-account cursor empty"><b>Cursor</b><span>暂未接入</span></article>';
     if ($claudeHtml === '') $claudeHtml = '<article class="ai-account claude empty"><b>Claude Code</b><span>暂未接入</span></article>';
     if ($deepseekHtml === '') $deepseekHtml = '<article class="ai-account deepseek empty"><b>DeepSeek</b><span>暂未接入</span></article>';
     if ($codexHtml === '') $codexHtml = '<article class="ai-account codex empty"><b>Codex</b><span>暂未接入</span></article>';
@@ -1081,7 +1105,7 @@ CSS;
     echo '<section class="hero"><span class="city">📍 ' . html_escape($city) . '</span><div class="now"><span class="emoji">' . iphone_weather_emoji($weather['code'] ?? null) . '</span><div><strong>' . $temperature . '<small>°C</small></strong><p>' . html_escape(weather_label($weather['code'] ?? null)) . '</p></div></div><div class="range">今日 ' . $low . '° / ' . $high . '°</div><div class="stats"><span>湿度<b>' . html_escape($weather['humidity'] ?? '--') . '%</b></span><span>风力<b>' . html_escape($wind === null ? '--' : $wind) . '级</b></span><span>空气质量<b>' . html_escape(air_quality_label($aqi)) . ' ' . html_escape($aqi ?? '--') . '</b></span><span>紫外线<b>' . html_escape($uvLevel) . '</b></span></div></section>';
     echo '<section class="section"><div class="section-head"><h2>未来天气</h2><span>' . html_escape($city) . '</span></div><div class="forecasts">' . $forecastHtml . '</div><div class="advice"><b>☂</b><span>' . html_escape(weather_advice($weather, $forecast)) . '</span></div></section>';
     echo $serverHtml;
-    echo '<section class="section ai"><div class="section-head ai-title"><h2>AI 余额</h2><span>且用且珍惜 ^_^</span></div>' . $claudeHtml . '<div class="service-pair">' . $deepseekHtml . $grokHtml . '</div>' . $codexHtml . $cursorHtml . '</section>';
+    echo '<section class="section ai"><div class="section-head ai-title"><h2>AI 余额</h2><span>且用且珍惜 ^_^</span></div>' . $claudeHtml . '<div class="service-pair">' . $deepseekHtml . $grokHtml . '</div>' . $codexHtml . $antigravityHtml . '</section>';
     echo '<div class="footer">更新于 ' . html_escape(date('H:i', $now)) . ' · 设备电量 ' . html_escape($batteryText) . '</div></main><script>setInterval(function(){location.reload();},' . ($refreshMinutes * 60000) . ');document.addEventListener("visibilitychange",function(){if(!document.hidden)location.reload();});</script></body></html>';
     exit;
 }
@@ -1235,22 +1259,13 @@ function render_landscape_frame(array $device, array $state, array $config, int 
             draw_text($image, $p(14), $divider - $p(20), $metricBaseline + $p(29), '重置', $grey, 'right');
         }
     }
-    $quotaRows = codex_cursor_quota_rows($state);
+    $quotaRows = codex_antigravity_quota_rows($state);
     $codexRowHeight = ($aiContentBottom - $aiContentTop) / max(1, count($quotaRows) * 2 - 1);
     $codexShift = $p(34);
     foreach ($quotaRows as $index => $account) {
         $rowCenter = (int)round($aiContentTop + ($index * 2 + ($index === count($quotaRows) - 1 ? .5 : 1)) * $codexRowHeight); $baseline = $rowCenter - $p(5);
-        if (($account['source'] ?? '') === 'cursor') {
-            $metric = account_metric($account, 'included_usage');
-            $metricBaseline = $rowCenter - $p(15);
-            $progressX = $divider + $p(300) + $codexShift;
-            draw_service_icon($image, 'cursor', $divider + $p(28) + $codexShift, $baseline + $p(3), $black, $white, 54 - 68);
-            draw_text($image, $p(21), $divider + $p(68) + $codexShift, $baseline, 'Cursor', $black);
-            draw_text($image, $p(14), $progressX, $metricBaseline, '7D', $grey);
-            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(180), $p(19), $metric['used'] ?? null, $black, $grey, $white);
-            draw_text($image, $p(19), $progressX + $p(195), $metricBaseline + $p(29), $metric ? $metric['used'] . '%' : '--', $black);
-            draw_text($image, $p(19), $aiRect[2] - $p(20), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, 605100), $black, 'right');
-            draw_text($image, $p(14), $aiRect[2] - $p(20), $metricBaseline + $p(29), '重置', $grey, 'right');
+        if (($account['source'] ?? '') === 'antigravity') {
+            draw_antigravity_quota($image, $account['accounts'], $divider + $p(28) + $codexShift, $aiRect[2] - $p(20), $baseline - $p(8), $p(17), $p(28), $black, $grey);
             continue;
         }
         if ($index < count($quotaRows) - 1) {
@@ -1416,22 +1431,13 @@ function render_phone_frame(array $device, array $state, array $config, int $wid
 
     draw_text($image, $f(14), $margin + $p(16), $p(884), weather_advice($weather, $forecast), $grey);
 
-    $quotaRows = codex_cursor_quota_rows($state);
+    $quotaRows = codex_antigravity_quota_rows($state);
     $codexX = $codexRect[0]; $codexY = $codexRect[1]; $codexRight = $codexRect[2]; $codexBottom = $codexRect[3]; $codexRowHeight = ($codexBottom - $codexY) / max(1, count($quotaRows) * 2 - 1);
     foreach ($quotaRows as $index => $account) {
         $rowTop = (int)round($codexY + $index * 2 * $codexRowHeight); $rowCenter = (int)round($rowTop + $codexRowHeight * ($index === count($quotaRows) - 1 ? .5 : 1));
         if ($index < count($quotaRows) - 1) imageline($image, $codexX + $p(12), (int)round($rowTop + 2 * $codexRowHeight), $codexRight - $p(12), (int)round($rowTop + 2 * $codexRowHeight), $light);
-        if (($account['source'] ?? '') === 'cursor') {
-            $metric = account_metric($account, 'included_usage');
-            $metricBaseline = $rowCenter - $p(15);
-            $progressX = $codexX + $p(235);
-            draw_service_icon($image, 'cursor', $codexX + $p(58), $rowCenter - $p(7), $black, $white, 54 - 68);
-            draw_text($image, $f(17), $codexX + $p(105), $rowCenter, 'Cursor', $black);
-            draw_text($image, $f(11), $progressX, $metricBaseline, '7D', $grey);
-            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(195), $p(16), $metric['used'] ?? null, $black, $grey, $white);
-            draw_text($image, $f(15), $progressX + $p(207), $metricBaseline + $p(30), $metric ? $metric['used'] . '%' : '--', $black);
-            draw_text($image, $f(15), $codexRight - $p(12), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, 605100), $black, 'right');
-            draw_text($image, $f(11), $codexRight - $p(12), $metricBaseline + $p(30), '重置', $grey, 'right');
+        if (($account['source'] ?? '') === 'antigravity') {
+            draw_antigravity_quota($image, $account['accounts'], $codexX + $p(35), $codexRight - $p(12), $rowCenter - $p(10), $f(14), $p(25), $black, $grey);
             continue;
         }
         draw_service_icon($image, 'codex', $codexX + $p(58), $rowCenter - $p(7), $black, $white);
@@ -1601,24 +1607,15 @@ function render_portrait_frame(array $device, array $state, array $config, int $
     imageline($image, $serviceX, $serviceSeparatorY, $serviceRight, $serviceSeparatorY, $grey);
     draw_balance_pool_panel($image, $state, [$serviceX, $serviceSeparatorY, $serviceRight, $serviceRect[3]], $p(17), $black, $grey, $white, false, $p(5));
 
-    $quotaRows = codex_cursor_quota_rows($state);
+    $quotaRows = codex_antigravity_quota_rows($state);
     $codexX = $codexRect[0]; $codexY = $codexRect[1]; $codexRight = $codexRect[2]; $codexBottom = $codexRect[3];
     $codexRowHeight = ($codexBottom - $codexY) / max(1, count($quotaRows) * 2 - 1);
     foreach ($quotaRows as $index => $account) {
         $rowTop = (int)round($codexY + $index * 2 * $codexRowHeight); $rowCenter = (int)round($rowTop + $codexRowHeight * ($index === count($quotaRows) - 1 ? .5 : 1));
         if ($index < count($quotaRows) - 1) imageline($image, $codexX + $p(18), (int)round($rowTop + 2 * $codexRowHeight), $codexRight - $p(18), (int)round($rowTop + 2 * $codexRowHeight), $light);
         $identityBaseline = $rowCenter - $p(8);
-        if (($account['source'] ?? '') === 'cursor') {
-            $metric = account_metric($account, 'included_usage');
-            $metricBaseline = $rowCenter - $p(14);
-            $progressX = $codexX + $p(365);
-            draw_service_icon($image, 'cursor', $codexX + $p(74), $identityBaseline + $p(3), $black, $white, (int)round((80 + $p(3)) * .67) - 68);
-            draw_text($image, $p(20), $codexX + $p(126), $identityBaseline, 'Cursor', $black);
-            draw_text($image, $p(13), $progressX, $metricBaseline, '7D', $grey);
-            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(260), $p(18), $metric['used'] ?? null, $black, $grey, $white);
-            draw_text($image, $p(18), $progressX + $p(274), $metricBaseline + $p(28), $metric ? $metric['used'] . '%' : '--', $black);
-            draw_text($image, $p(18), $codexRight - $p(18), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, 605100), $black, 'right');
-            draw_text($image, $p(13), $codexRight - $p(18), $metricBaseline + $p(28), '重置', $grey, 'right');
+        if (($account['source'] ?? '') === 'antigravity') {
+            draw_antigravity_quota($image, $account['accounts'], $codexX + $p(55), $codexRight - $p(18), $identityBaseline - $p(10), $p(17), $p(30), $black, $grey);
             continue;
         }
         draw_service_icon($image, 'codex', $codexX + $p(74), $identityBaseline + $p(3), $black, $white, $p(3));

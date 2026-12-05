@@ -216,6 +216,12 @@ function accountText(accounts) {
       parts.push("Grok Build " + value(build.used, "--") + "% · Web " + value(web.used, "--") + "%");
       continue;
     }
+    if (account.source === "cursor") continue;
+    if (account.source === "antigravity") {
+      const show = (metric) => Number.isFinite(metric?.used) ? (100 - metric.used) + "%" : "--";
+      parts.push(account.name + " 5H " + show(account.five_hour) + " · 7D " + show(account.seven_day));
+      continue;
+    }
     const sevenDay = account.seven_day || {};
     if (sevenDay.used !== null && sevenDay.used !== undefined) parts.push(account.name + " " + sevenDay.used + "%");
   }

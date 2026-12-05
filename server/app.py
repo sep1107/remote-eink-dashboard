@@ -190,13 +190,15 @@ def _quota_accounts(quota: dict[str, Any]) -> list[dict[str, str]]:
     sources = quota.get("sources")
     if not isinstance(sources, dict):
         accounts = quota.get("accounts")
-        return accounts if isinstance(accounts, list) else []
+        return [account for account in accounts if isinstance(account, dict) and account.get("source") != "cursor"] if isinstance(accounts, list) else []
 
     flattened: list[dict[str, str]] = []
-    ordered_sources = [name for name in ("claude", "deepseek", "codex", "grok2api") if name in sources]
+    ordered_sources = [name for name in ("claude", "deepseek", "codex", "antigravity", "grok2api") if name in sources]
     ordered_sources.extend(name for name in sources if name not in ordered_sources)
     codex_count = 0
     for source in ordered_sources:
+        if source == "cursor":
+            continue
         entry = sources.get(source)
         accounts = entry.get("accounts") if isinstance(entry, dict) else None
         if not isinstance(accounts, list):
@@ -210,7 +212,7 @@ def _quota_accounts(quota: dict[str, Any]) -> list[dict[str, str]]:
                 display_account = dict(account)
                 display_account["source"] = source
                 flattened.append(display_account)
-    return flattened[:5]
+    return flattened[:7]
 
 
 def _quota_display_name(account: dict[str, str]) -> str:
@@ -290,14 +292,23 @@ def render_dashboard(device: Device, state: dict[str, Any], now: datetime) -> by
     accounts = _quota_accounts(quota)
     if accounts:
         draw.text((qx1 + 18 * scale, qy1 + 14 * scale), "AI 额度", font=body_font, fill=0)
-        rows = accounts[:5]
-        row_height = max(25 * scale, (qy2 - qy1 - 58 * scale) / max(1, len(rows)))
+        rows = accounts[:7]
+        row_height = (qy2 - qy1 - 58 * scale) / len(rows)
+        if len(rows) <= 5:
+            row_height = max(25 * scale, row_height)
         for index, account in enumerate(rows):
             if not isinstance(account, dict):
                 continue
             y = qy1 + 55 * scale + index * row_height
             name = _quota_display_name(account)[:14]
             summary = str(account.get("summary") or "--")[:38]
+            if account.get("source") == "antigravity":
+                values = []
+                for key, label in (("five_hour", "5H"), ("seven_day", "7D")):
+                    metric = account.get(key)
+                    used = metric.get("used") if isinstance(metric, dict) else None
+                    values.append(f"{label} {100 - used}%" if isinstance(used, int) else f"{label} --")
+                summary = " · ".join(values)
             draw.text((qx1 + 18 * scale, y), name, font=small_font, fill=0)
             draw.text((qx2 - 18 * scale, y), summary, font=small_font, fill=0, anchor="ra")
     else:

@@ -41,7 +41,11 @@ Validate local access without sending data:
 node push_cockpit_codex.mjs --check
 ```
 
-The push payload uses anonymous labels such as `Codex 1` and contains only plan badges, percentages, and reset times.
+The HTTP payload uses anonymous labels such as `Codex 1`. Its `five_hour.remaining` and `seven_day.remaining` fields are the percentages left in Cockpit Tools, each with a reset time when available. The summary uses the same readings, for example `5h left 80% · week left 35%`. Missing windows are omitted. A zero reading is valid.
+
+Local `--json` output also includes `used` as an alias for `remaining` for the older watch reader. The HTTP collector omits this alias.
+
+Run `node --test tests/test_codex_collector.mjs` from the repository root to verify the conversion with synthetic data.
 
 ## grok2api
 

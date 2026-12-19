@@ -223,7 +223,8 @@ function accountText(accounts) {
       continue;
     }
     const sevenDay = account.seven_day || {};
-    if (sevenDay.used !== null && sevenDay.used !== undefined) parts.push(account.name + " " + sevenDay.used + "%");
+    const percent = account.source === "codex" && sevenDay.remaining !== undefined ? sevenDay.remaining : sevenDay.used;
+    if (Number.isFinite(percent)) parts.push(account.name + " " + percent + "%");
   }
   return parts.join("  " + L.middle + "  ") || L.aiWaiting;
 }

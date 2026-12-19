@@ -14,11 +14,13 @@
  * Optional:
  *   COCKPIT_TOOLS_DATA_DIR=/Users/.../.antigravity_cockpit
  *   --check   validates cache access without making a network request
+ *   --json    prints local JSON including the legacy watch reader aliases
  */
 import { readFileSync } from "node:fs";
 import { createDecipheriv } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const dataDir = process.env.COCKPIT_TOOLS_DATA_DIR || join(homedir(), ".antigravity_cockpit");
 
@@ -42,16 +44,6 @@ function displayPercent(value) {
   return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : null;
 }
 
-function accountSummary(account) {
-  const quota = account && typeof account.quota === "object" ? account.quota : {};
-  const hourly = displayPercent(quota.hourly_percentage);
-  const weekly = displayPercent(quota.weekly_percentage);
-  const parts = [];
-  if (hourly !== null) parts.push(`5h left ${100 - hourly}%`);
-  if (weekly !== null) parts.push(`week left ${100 - weekly}%`);
-  return parts.join(" · ") || "额度暂未刷新";
-}
-
 function planBadge(account) {
   const plan = String(account.plan_type || account.auth_file_plan_type || "").toLowerCase();
   if (/team|business|enterprise/.test(plan)) return "Team";
@@ -59,9 +51,10 @@ function planBadge(account) {
   return plan ? plan.slice(0, 20) : "—";
 }
 
-function quotaMetric(used, resetAt) {
-  if (used === null) return null;
-  const metric = { used };
+function quotaMetric(value, resetAt) {
+  const remaining = displayPercent(value);
+  if (remaining === null) return null;
+  const metric = { remaining };
   if (Number.isFinite(Number(resetAt)) && Number(resetAt) > 0) metric.reset_at = Math.round(Number(resetAt));
   return metric;
 }
@@ -72,7 +65,44 @@ function resetWithin(resetAt, maxAheadSeconds) {
   return Number.isFinite(reset) && reset > now && reset <= now + maxAheadSeconds;
 }
 
-function readQuotaAccounts() {
+export function formatCodexQuota(quota, localJson = false) {
+  const hourlyReset = Number(quota.hourly_reset_time);
+  const weeklyReset = Number(quota.weekly_reset_time);
+  const hourlyIsFiveHour = resetWithin(hourlyReset, 5 * 60 * 60 + 5 * 60);
+  const hourlyIsLegacySevenDay = quota.hourly_window_present !== false && !hourlyIsFiveHour
+    && !resetWithin(weeklyReset, 7 * 24 * 60 * 60 + 5 * 60)
+    && resetWithin(hourlyReset, 7 * 24 * 60 * 60 + 5 * 60);
+  const fiveHour = quota.hourly_window_present === true && hourlyIsFiveHour
+    ? quotaMetric(quota.hourly_percentage, hourlyReset)
+    : null;
+  let sevenDay = null;
+  if (hourlyIsLegacySevenDay) {
+    sevenDay = quotaMetric(quota.hourly_percentage, hourlyReset);
+  } else if (quota.weekly_window_present !== false) {
+    sevenDay = quotaMetric(quota.weekly_percentage, weeklyReset);
+  }
+
+  const result = {};
+  const parts = [];
+  if (fiveHour) {
+    result.five_hour = fiveHour;
+    parts.push(`5h left ${fiveHour.remaining}%`);
+  }
+  if (sevenDay) {
+    result.seven_day = sevenDay;
+    parts.push(`week left ${sevenDay.remaining}%`);
+  }
+  result.summary = parts.join(" · ") || "额度暂未刷新";
+
+  // The local watch reader expects the old "used" key to contain remaining quota.
+  if (localJson) {
+    if (fiveHour) fiveHour.used = fiveHour.remaining;
+    if (sevenDay) sevenDay.used = sevenDay.remaining;
+  }
+  return result;
+}
+
+function readQuotaAccounts(localJson) {
   const key = Buffer.from(readFileSync(join(dataDir, "secure-account-storage.key"), "utf8").trim(), "base64");
   if (key.length !== 32) throw new Error("Cockpit account cache key is invalid");
   const index = JSON.parse(readFileSync(join(dataDir, "codex_accounts.json"), "utf8"));
@@ -81,29 +111,11 @@ function readQuotaAccounts() {
   return summaries.slice(0, 5).map((summary, position) => {
     const envelope = JSON.parse(readFileSync(join(dataDir, "codex_accounts", `${summary.id}.json`), "utf8"));
     const account = JSON.parse(decryptEnvelope(envelope, key).toString("utf8"));
-    const quota = account && typeof account.quota === "object" ? account.quota : {};
-    const entry = {
+    return {
       name: `Codex ${position + 1}`,
-      summary: accountSummary(account),
       plan: planBadge(account),
+      ...formatCodexQuota(account.quota ?? {}, localJson),
     };
-    // Cockpit explicitly marks a temporarily unavailable 5H window as false.
-    // In that case the dashboard leaves the column blank; otherwise it shows it.
-    const hourlyReset = Number(quota.hourly_reset_time);
-    const weeklyReset = Number(quota.weekly_reset_time);
-    const hourlyIsFiveHour = resetWithin(hourlyReset, 5 * 60 * 60 + 5 * 60);
-    const hourlyIsLegacySevenDay = !hourlyIsFiveHour
-      && !resetWithin(weeklyReset, 7 * 24 * 60 * 60 + 5 * 60)
-      && resetWithin(hourlyReset, 7 * 24 * 60 * 60 + 5 * 60);
-    const fiveHour = quota.hourly_window_present === true && hourlyIsFiveHour
-      ? quotaMetric(displayPercent(quota.hourly_percentage), hourlyReset)
-      : null;
-    const sevenDay = hourlyIsLegacySevenDay
-      ? quotaMetric(displayPercent(quota.hourly_percentage), hourlyReset)
-      : quotaMetric(displayPercent(quota.weekly_percentage), quota.weekly_reset_time);
-    if (fiveHour) entry.five_hour = fiveHour;
-    if (sevenDay) entry.seven_day = sevenDay;
-    return entry;
   });
 }
 
@@ -124,13 +136,16 @@ async function push(accounts) {
   if (!response.ok) throw new Error(`Dashboard returned HTTP ${response.status}`);
 }
 
-const accounts = readQuotaAccounts();
-if (!accounts.length) throw new Error("No Cockpit Codex accounts found");
-if (process.argv.includes("--check")) {
-  process.stdout.write(`Cockpit quota cache: ${accounts.length} account(s) read.\n`);
-} else if (process.argv.includes("--json")) {
-  process.stdout.write(JSON.stringify({ source: "codex", accounts }));
-} else {
-  await push(accounts);
-  process.stdout.write(`Cockpit quota cache: ${accounts.length} account(s) pushed.\n`);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const localJson = process.argv.includes("--json");
+  const accounts = readQuotaAccounts(localJson);
+  if (!accounts.length) throw new Error("No Cockpit Codex accounts found");
+  if (process.argv.includes("--check")) {
+    process.stdout.write(`Cockpit quota cache: ${accounts.length} account(s) read.\n`);
+  } else if (localJson) {
+    process.stdout.write(JSON.stringify({ source: "codex", accounts }));
+  } else {
+    await push(accounts);
+    process.stdout.write(`Cockpit quota cache: ${accounts.length} account(s) pushed.\n`);
+  }
 }

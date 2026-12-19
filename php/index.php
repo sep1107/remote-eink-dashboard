@@ -351,6 +351,26 @@ function weather_advice(array $weather, array $forecast): string {
     return '天气平稳，愿你从容出行。';
 }
 
+function codex_quota_fields(array $account): array {
+    $fields = ['five_hour' => null, 'seven_day' => null];
+    $summary = [];
+    foreach (['five_hour' => '5h', 'seven_day' => 'week'] as $key => $label) {
+        $metric = $account[$key] ?? null;
+        if (!is_array($metric)) continue;
+        // Older Cockpit collectors labeled remaining percentages as "used".
+        $value = array_key_exists('remaining', $metric) ? $metric['remaining'] : ($metric['used'] ?? null);
+        if (!is_numeric($value) || $value < 0 || $value > 100) continue;
+        $remaining = (int)round((float)$value);
+        $fields[$key] = ['remaining' => $remaining];
+        if (is_numeric($metric['reset_at'] ?? null) && (int)$metric['reset_at'] > 0) {
+            $fields[$key]['reset_at'] = (int)$metric['reset_at'];
+        }
+        $summary[] = $label . ' left ' . $remaining . '%';
+    }
+    $fields['summary'] = $summary ? implode(' · ', $summary) : '额度暂未刷新';
+    return $fields;
+}
+
 function quota_accounts(array $state): array {
     $quota = is_array($state['quota'] ?? null) ? $state['quota'] : [];
     $sources = is_array($quota['sources'] ?? null) ? $quota['sources'] : [];
@@ -363,7 +383,10 @@ function quota_accounts(array $state): array {
         if (!is_array($items)) continue;
         foreach ($items as $item) {
             if (is_array($item) && is_string($item['name'] ?? null) && is_string($item['summary'] ?? null)) {
-                if ($source === 'codex' && $codexCount++ >= 2) continue;
+                if ($source === 'codex') {
+                    if ($codexCount++ >= 2) continue;
+                    $item = array_replace($item, codex_quota_fields($item));
+                }
                 $item['source'] = $source;
                 $accounts[] = $item;
             }
@@ -580,6 +603,7 @@ function draw_service_icon($image, string $source, int $x, int $y, int $black, i
 
 function account_metric(array $account, string $key): ?array {
     $metric = $account[$key] ?? null;
+    if (($account['source'] ?? '') === 'codex') return $metric;
     if (!is_array($metric) || !is_numeric($metric['used'] ?? null)) return null;
     $clean = ['used' => max(0, min(100, (int)$metric['used'])), 'reset_at' => is_numeric($metric['reset_at'] ?? null) ? (int)$metric['reset_at'] : null];
     if (is_numeric($metric['available'] ?? null) && is_numeric($metric['total'] ?? null)) {
@@ -662,9 +686,9 @@ function iphone_weather_emoji($code): string {
 }
 
 function iphone_metric_html(string $label, ?array $metric, int $maxAheadSeconds, ?string $detail = null): string {
-    $used = is_array($metric) && is_numeric($metric['used'] ?? null) ? max(0, min(100, (int)$metric['used'])) : null;
-    $width = $used ?? 0;
-    $percentage = $used === null ? '--' : $used . '%';
+    $value = $metric['remaining'] ?? $metric['used'] ?? null;
+    $width = $value ?? 0;
+    $percentage = $value === null ? '--' : $value . '%';
     $reset = $detail ?? reset_time_label(is_array($metric) ? ($metric['reset_at'] ?? null) : null, $maxAheadSeconds);
     return '<div class="metric-row">'
         . '<span class="metric-label">' . html_escape($label) . '</span>'
@@ -759,10 +783,9 @@ function iphone_server_html(string $label, array $server): string {
         . '</div>' . $dockerHtml . '</section>';
 }
 
-function widget_quota_metric(?array $metric, int $maxAheadSeconds): array {
-    $used = is_array($metric) && is_numeric($metric['used'] ?? null) ? max(0, min(100, (int)$metric['used'])) : null;
+function widget_quota_metric(?array $metric, int $maxAheadSeconds, string $field = 'used'): array {
     return [
-        'used' => $used,
+        $field => $metric[$field] ?? null,
         'reset' => reset_time_label(is_array($metric) ? ($metric['reset_at'] ?? null) : null, $maxAheadSeconds),
     ];
 }
@@ -812,13 +835,14 @@ function widget_payload(array $device, array $config): array {
 
     $accounts = [];
     foreach (quota_accounts($state) as $account) {
+        $field = $account['source'] === 'codex' ? 'remaining' : 'used';
         $accounts[] = [
             'source' => (string)($account['source'] ?? ''),
             'name' => substr(quota_display_name($account), 0, 32),
             'plan' => substr((string)($account['plan'] ?? ''), 0, 20),
             'summary' => substr((string)($account['summary'] ?? '--'), 0, 80),
-            'five_hour' => widget_quota_metric(account_metric($account, 'five_hour'), 18300),
-            'seven_day' => widget_quota_metric(account_metric($account, 'seven_day'), 605100),
+            'five_hour' => widget_quota_metric(account_metric($account, 'five_hour'), 18300, $field),
+            'seven_day' => widget_quota_metric(account_metric($account, 'seven_day'), 605100, $field),
             'fable' => widget_quota_metric(account_metric($account, 'fable'), 605100),
         ];
     }
@@ -1285,12 +1309,12 @@ function render_landscape_frame(array $device, array $state, array $config, int 
         $fiveHourMetric = account_metric($account, 'five_hour') ?? [];
         $sevenDayMetric = account_metric($account, 'seven_day') ?? [];
         $codexProgressX = $divider + $p(300) + $codexShift;
-        $metricRows = [['5H', $fiveHourMetric['used'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['used'] ?? null, $sevenDayMetric, 605100]];
-        foreach ($metricRows as $metricIndex => [$label, $used, $metric, $maxAheadSeconds]) {
+        $metricRows = [['5H', $fiveHourMetric['remaining'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['remaining'] ?? null, $sevenDayMetric, 605100]];
+        foreach ($metricRows as $metricIndex => [$label, $remaining, $metric, $maxAheadSeconds]) {
             $metricBaseline = $rowCenter + $p($metricIndex === 0 ? -50 : 13) + ($index === 0 ? 0 : $p(18));
             draw_text($image, $p(14), $codexProgressX, $metricBaseline, $label, $grey);
-            draw_progress($image, $codexProgressX, $metricBaseline + $p(10), $p(180), $p(19), $used, $black, $grey, $white);
-            draw_text($image, $p(19), $codexProgressX + $p(195), $metricBaseline + $p(29), $used === null ? '--' : $used . '%', $black);
+            draw_progress($image, $codexProgressX, $metricBaseline + $p(10), $p(180), $p(19), $remaining, $black, $grey, $white);
+            draw_text($image, $p(19), $codexProgressX + $p(195), $metricBaseline + $p(29), $remaining === null ? '--' : $remaining . '%', $black);
             draw_text($image, $p(19), $aiRect[2] - $p(20), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, $maxAheadSeconds), $black, 'right');
             draw_text($image, $p(14), $aiRect[2] - $p(20), $metricBaseline + $p(29), '重置', $grey, 'right');
         }
@@ -1450,12 +1474,12 @@ function render_phone_frame(array $device, array $state, array $config, int $wid
         $codexNameWidth = max($codexNameBox[0], $codexNameBox[2], $codexNameBox[4], $codexNameBox[6]) - min($codexNameBox[0], $codexNameBox[2], $codexNameBox[4], $codexNameBox[6]);
         draw_text($image, $f(14), $codexNameX + $codexNameWidth, $rowCenter + $p(29), (string)($account['plan'] ?? '—'), $grey, 'right');
         $fiveHourMetric = account_metric($account, 'five_hour') ?? []; $sevenDayMetric = account_metric($account, 'seven_day') ?? []; $progressX = $codexX + $p(235);
-        $metricRows = [['5H', $fiveHourMetric['used'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['used'] ?? null, $sevenDayMetric, 605100]];
-        foreach ($metricRows as $metricIndex => [$label, $used, $metric, $maxAheadSeconds]) {
+        $metricRows = [['5H', $fiveHourMetric['remaining'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['remaining'] ?? null, $sevenDayMetric, 605100]];
+        foreach ($metricRows as $metricIndex => [$label, $remaining, $metric, $maxAheadSeconds]) {
             $metricBaseline = $rowCenter + $p($metricIndex === 0 ? -41 : 24);
             draw_text($image, $f(11), $progressX, $metricBaseline, $label, $grey);
-            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(195), $p(16), $used, $black, $grey, $white);
-            draw_text($image, $f(15), $progressX + $p(207), $metricBaseline + $p(30), $used === null ? '--' : $used . '%', $black);
+            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(195), $p(16), $remaining, $black, $grey, $white);
+            draw_text($image, $f(15), $progressX + $p(207), $metricBaseline + $p(30), $remaining === null ? '--' : $remaining . '%', $black);
             draw_text($image, $f(15), $codexRight - $p(12), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, $maxAheadSeconds), $black, 'right');
             draw_text($image, $f(11), $codexRight - $p(12), $metricBaseline + $p(30), '重置', $grey, 'right');
         }
@@ -1629,12 +1653,12 @@ function render_portrait_frame(array $device, array $state, array $config, int $
         draw_text($image, $p(17), $nameRight, $identityBaseline + $p(28), (string)($account['plan'] ?? '—'), $grey, 'right');
         $fiveHourMetric = account_metric($account, 'five_hour') ?? []; $sevenDayMetric = account_metric($account, 'seven_day') ?? [];
         $progressX = $codexX + $p(365);
-        $metricRows = [['5H', $fiveHourMetric['used'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['used'] ?? null, $sevenDayMetric, 605100]];
-        foreach ($metricRows as $metricIndex => [$label, $used, $metric, $maxAheadSeconds]) {
+        $metricRows = [['5H', $fiveHourMetric['remaining'] ?? null, $fiveHourMetric, 18300], ['7D', $sevenDayMetric['remaining'] ?? null, $sevenDayMetric, 605100]];
+        foreach ($metricRows as $metricIndex => [$label, $remaining, $metric, $maxAheadSeconds]) {
             $metricBaseline = $rowCenter + $p(-41 + $metricIndex * $metricGroupGap);
             draw_text($image, $p(13), $progressX, $metricBaseline, $label, $grey);
-            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(260), $p(18), $used, $black, $grey, $white);
-            draw_text($image, $p(18), $progressX + $p(274), $metricBaseline + $p(28), $used === null ? '--' : $used . '%', $black);
+            draw_progress($image, $progressX, $metricBaseline + $p(10), $p(260), $p(18), $remaining, $black, $grey, $white);
+            draw_text($image, $p(18), $progressX + $p(274), $metricBaseline + $p(28), $remaining === null ? '--' : $remaining . '%', $black);
             draw_text($image, $p(18), $codexRight - $p(18), $metricBaseline, reset_time_label($metric['reset_at'] ?? null, $maxAheadSeconds), $black, 'right');
             draw_text($image, $p(13), $codexRight - $p(18), $metricBaseline + $p(28), '重置', $grey, 'right');
         }
@@ -1732,6 +1756,10 @@ function ingest_quota(array $config): void {
         if (!is_array($account) || !is_string($account['name'] ?? null) || !is_string($account['summary'] ?? null) || trim($account['name']) === '' || trim($account['summary']) === '') json_response(['error' => 'invalid account'], 400);
         $entry = ['name' => substr(trim($account['name']), 0, 32), 'summary' => substr(trim($account['summary']), 0, 80)];
         if (is_string($account['plan'] ?? null) && trim($account['plan']) !== '') $entry['plan'] = substr(trim($account['plan']), 0, 20);
+        if ($source === 'codex') {
+            $accounts[] = array_replace($entry, codex_quota_fields($account));
+            continue;
+        }
         $fiveHour = clean_metric($account['five_hour'] ?? null);
         $sevenDay = clean_metric($account['seven_day'] ?? null);
         $includedUsage = clean_metric($account['included_usage'] ?? null);

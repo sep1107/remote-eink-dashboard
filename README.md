@@ -9,7 +9,7 @@ A self-hosted dashboard for Kindle and Android e-ink devices. It renders low-fre
 - Token-protected frame, viewer, widget, and quota-ingest endpoints.
 - Optional collectors for Claude Code, Codex via Cockpit Tools, the official DeepSeek balance API, grok2api Build/Web pool availability, and local or remote Linux server status.
 - Consistent quota cards across native and responsive layouts: two Codex accounts plus Grok Build/Web pool availability.
-- Codex 5H and 7D windows show their usage bars, percentages, and valid reset times on every native layout.
+- Codex 5H and 7D windows show remaining quota as bars and percentages alongside valid reset times on every native layout.
 - Android 4.2+ client with orientation-specific offline caches.
 - Kindle KUAL extension with timed Wi-Fi wake, download, display, and suspend.
 - Scriptable widgets and a responsive calendar/weather page.
@@ -129,10 +129,18 @@ It listens on `127.0.0.1:8486` by default. Put HTTPS in front of it before confi
 - `scriptable/`: the hosted public widget targets `ai.hpqq.fun` and installs from `https://ai.hpqq.fun/install`; self-hosted deployments should replace that domain before installing the widgets.
 - `collector/`: configure credentials as environment variables on the collector host; never place them in this repository.
 
+## Codex quota fields
+
+The PHP ingest endpoint and Widget JSON use `five_hour.remaining` and `seven_day.remaining` for Codex. Both contain percentages left. Show each value directly, including zero, and use the same values for the text summary. The server also accepts older Codex uploads and saved snapshots that put these values in `used`. A missing reading is unavailable.
+
+Update clients that read Codex `used` to read `remaining`, including previously installed copies of the Scriptable dashboard. Antigravity still reports `used` and displays `100 − used`.
+
 ## Tests
 
 ```sh
 python3 -m pytest
+node --test tests/test_codex_collector.mjs
+php -d zend.assertions=1 -d assert.exception=1 tests/test_php_antigravity.php
 ```
 
 ## License
